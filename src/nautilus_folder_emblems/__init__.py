@@ -301,10 +301,9 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
 
             clear = Nautilus.MenuItem(
                 name=f"FolderColorEmblem::None{suffix}",
-                # ⚪ is an emoji-presentation glyph like the color circles, so
-                # the labels stay aligned (a plain ✕ is narrower and shifts the
-                # text).
-                label="⚪  None",
+                # ❌ is a full-width emoji like the color circles, so the labels
+                # stay aligned (a plain ✕ is narrower and shifts the text).
+                label="❌  None",
             )
             clear.connect("activate", self._on_activate, folders, None)
             submenu.append_item(clear)
