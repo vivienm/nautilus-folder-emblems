@@ -46,6 +46,19 @@ COLORS: Final[dict[str, str]] = {
     "gray": "#6f8396",
 }
 
+#: Unicode glyphs used to preview each color in context-menu labels, since
+#: Nautilus 4 no longer renders menu-item icons. There is no gray circle in
+#: Unicode, so ``gray`` falls back to the black one.
+COLOR_GLYPHS: Final[dict[str, str]] = {
+    "red": "🔴",
+    "orange": "🟠",
+    "yellow": "🟡",
+    "green": "🟢",
+    "blue": "🔵",
+    "purple": "🟣",
+    "gray": "⚫",
+}
+
 #: Name of the per-folder file storing the selected color.
 TAG_FILENAME: Final = ".folder-color-emblem"
 
@@ -112,13 +125,22 @@ def emblem_name(color: str) -> str:
     return f"{EMBLEM_PREFIX}-{color}"
 
 
+def icon_name(color: str) -> str:
+    """Return the theme icon name for ``color`` (as used by ``MenuItem.icon``).
+
+    >>> icon_name("red")
+    'emblem-color-red'
+    """
+    return f"emblem-{emblem_name(color)}"
+
+
 def icon_filename(color: str) -> str:
     """Return the SVG icon file name backing the emblem for ``color``.
 
     >>> icon_filename("red")
     'emblem-color-red.svg'
     """
-    return f"emblem-{emblem_name(color)}.svg"
+    return f"{icon_name(color)}.svg"
 
 
 def read_folder_color(folder: Path) -> str | None:
@@ -279,17 +301,21 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
 
             clear = Nautilus.MenuItem(
                 name=f"FolderColorEmblem::None{suffix}",
-                label="None",
-                tip="Remove the folder emblem",
+                # ⚪ is an emoji-presentation glyph like the color circles, so
+                # the labels stay aligned (a plain ✕ is narrower and shifts the
+                # text).
+                label="⚪  None",
             )
             clear.connect("activate", self._on_activate, folders, None)
             submenu.append_item(clear)
 
             for color in COLORS:
+                # Nautilus 4 (GTK4) dropped icon rendering for extension menu
+                # items (the ``icon`` property is a deprecated no-op), so the
+                # only way to show a color is a glyph in the label itself.
                 item = Nautilus.MenuItem(
                     name=f"FolderColorEmblem::{color}{suffix}",
-                    label=color.capitalize(),
-                    tip=f"Set the {color} emblem",
+                    label=f"{COLOR_GLYPHS[color]}  {color.capitalize()}",
                 )
                 item.connect("activate", self._on_activate, folders, color)
                 submenu.append_item(item)

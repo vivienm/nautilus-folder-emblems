@@ -3,10 +3,12 @@ from pathlib import Path
 import pytest
 
 from nautilus_folder_emblems import (
+    COLOR_GLYPHS,
     COLORS,
     TAG_FILENAME,
     emblem_name,
     icon_filename,
+    icon_name,
     install_icons,
     normalize_color,
     read_folder_color,
@@ -42,8 +44,13 @@ def test_normalize_rejects_unknown(raw: str) -> None:
     assert normalize_color(raw) is None
 
 
+def test_every_color_has_a_glyph() -> None:
+    assert set(COLOR_GLYPHS) == set(COLORS)
+
+
 def test_emblem_and_icon_naming() -> None:
     assert emblem_name("red") == "color-red"
+    assert icon_name("red") == "emblem-color-red"
     assert icon_filename("red") == "emblem-color-red.svg"
 
 
