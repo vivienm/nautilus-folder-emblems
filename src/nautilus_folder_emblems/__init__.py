@@ -17,14 +17,17 @@ where the GObject introspection bindings are not available.
 
 from __future__ import annotations
 
+import functools
 import logging
+import logging.handlers
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, ParamSpec, TypeVar
 
-logging.basicConfig(level=os.getenv("NAUTILUS_FOLDER_EMBLEMS_LOG_LEVEL", "WARNING"))
 logger = logging.getLogger(__name__)
+logger.setLevel(os.getenv("NAUTILUS_FOLDER_EMBLEMS_LOG_LEVEL", "WARNING"))
 
 
 # --------------------------------------------------------------------------- #
@@ -177,6 +180,12 @@ def user_emblem_dir() -> Path:
     return Path(data_home).expanduser() / "icons" / "hicolor" / "scalable" / "emblems"
 
 
+def state_log_path() -> Path:
+    """Return the path of the rotating log file (XDG state directory)."""
+    state_home = os.getenv("XDG_STATE_HOME") or "~/.local/state"
+    return Path(state_home).expanduser() / "nautilus-folder-emblems" / "extension.log"
+
+
 def install_icons(*, emblem_dir: Path | None = None, update_cache: bool = True) -> bool:
     """Generate any missing emblem SVGs and refresh the GTK icon cache.
 
@@ -211,6 +220,79 @@ def _update_icon_cache(theme_dir: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Crash logging
+# --------------------------------------------------------------------------- #
+
+#: Keep the log small: at most ``_LOG_BACKUP_COUNT + 1`` files of this size.
+_LOG_MAX_BYTES: Final = 256 * 1024
+_LOG_BACKUP_COUNT: Final = 3
+
+
+def setup_file_logging(*, log_path: Path | None = None) -> None:
+    """Send this module's log records to a size-bounded rotating file.
+
+    Nautilus has no visible error reporting for extensions and does not persist
+    its own stderr, so unexpected failures would otherwise vanish. Logging to
+    ``~/.local/state/nautilus-folder-emblems/extension.log`` keeps a small,
+    inspectable trail. The total size is capped at roughly
+    ``(_LOG_BACKUP_COUNT + 1) * _LOG_MAX_BYTES`` (~1 MiB).
+
+    Failing to set up logging must never break the extension, so any error here
+    is swallowed (the extension just runs without a log file).
+    """
+    path = log_path if log_path is not None else state_log_path()
+    if any(
+        isinstance(h, logging.handlers.RotatingFileHandler) for h in logger.handlers
+    ):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            path,
+            maxBytes=_LOG_MAX_BYTES,
+            backupCount=_LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s"),
+        )
+        logger.addHandler(handler)
+    except OSError:
+        logger.warning("Could not open log file %s", path, exc_info=True)
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_F = TypeVar("_F")
+
+
+def _guard(
+    fallback: _F,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R | _F]]:
+    """Wrap a provider method so any exception is logged, not propagated.
+
+    Nautilus calls these methods directly; an unhandled exception there can
+    crash the extension (and has, in its Nemo predecessor, on corner cases such
+    as unreadable folders). Instead we log the full traceback and return
+    ``fallback`` — degrading gracefully (no emblem / no menu).
+    """
+
+    def decorator(method: Callable[_P, _R]) -> Callable[_P, _R | _F]:
+        @functools.wraps(method)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R | _F:
+            try:
+                return method(*args, **kwargs)
+            except Exception:
+                name = getattr(method, "__name__", repr(method))
+                logger.exception("Unhandled error in %s", name)
+                return fallback
+
+        return wrapper
+
+    return decorator
+
+
+# --------------------------------------------------------------------------- #
 # Nautilus provider (only defined when the GObject bindings are available)
 # --------------------------------------------------------------------------- #
 
@@ -242,10 +324,15 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
 
         def __init__(self) -> None:
             super().__init__()
-            install_icons()
+            setup_file_logging()
+            try:
+                install_icons()
+            except Exception:
+                logger.exception("Could not install emblem icons")
 
         # -- InfoProvider --------------------------------------------------- #
 
+        @_guard(fallback=Nautilus.OperationResult.COMPLETE)
         def update_file_info(
             self,
             file_info: Nautilus.FileInfo,
@@ -262,6 +349,7 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
 
         # -- MenuProvider --------------------------------------------------- #
 
+        @_guard(fallback=[])
         def get_file_items(
             self,
             files: list[Nautilus.FileInfo],
@@ -273,6 +361,7 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
                 return []
             return [self._build_menu(folders)]
 
+        @_guard(fallback=[])
         def get_background_items(
             self,
             current_folder: Nautilus.FileInfo,
@@ -322,6 +411,7 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
             top.set_submenu(submenu)
             return top
 
+        @_guard(fallback=None)
         def _on_activate(
             self,
             _menu_item: Nautilus.MenuItem,

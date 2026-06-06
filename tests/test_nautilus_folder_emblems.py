@@ -1,11 +1,15 @@
+import logging
+import logging.handlers
 from pathlib import Path
 
 import pytest
 
+import nautilus_folder_emblems
 from nautilus_folder_emblems import (
     COLOR_GLYPHS,
     COLORS,
     TAG_FILENAME,
+    _guard,
     emblem_name,
     icon_filename,
     icon_name,
@@ -13,6 +17,8 @@ from nautilus_folder_emblems import (
     normalize_color,
     read_folder_color,
     render_emblem_svg,
+    setup_file_logging,
+    state_log_path,
     write_folder_color,
 )
 
@@ -109,3 +115,70 @@ def test_install_icons_creates_all_svgs(tmp_path: Path) -> None:
 def test_install_icons_is_idempotent(tmp_path: Path) -> None:
     install_icons(emblem_dir=tmp_path, update_cache=False)
     assert install_icons(emblem_dir=tmp_path, update_cache=False) is False
+
+
+def test_state_log_path_honors_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", "/tmp/state")
+    assert state_log_path() == Path("/tmp/state/nautilus-folder-emblems/extension.log")
+
+
+@pytest.fixture
+def _detached_logger() -> object:
+    """Run a test with the module logger isolated and restored afterwards."""
+    logger = nautilus_folder_emblems.logger
+    saved = logger.handlers[:]
+    logger.handlers.clear()
+    try:
+        yield
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+        logger.handlers[:] = saved
+
+
+@pytest.mark.usefixtures("_detached_logger")
+def test_setup_file_logging_writes_and_is_idempotent(tmp_path: Path) -> None:
+    log_path = tmp_path / "sub" / "extension.log"
+    setup_file_logging(log_path=log_path)
+    setup_file_logging(log_path=log_path)  # second call must not add a handler
+    handlers = [
+        h
+        for h in nautilus_folder_emblems.logger.handlers
+        if isinstance(h, logging.handlers.RotatingFileHandler)
+    ]
+    assert len(handlers) == 1
+
+    nautilus_folder_emblems.logger.error("boom")
+    assert "boom" in log_path.read_text()
+
+
+@pytest.mark.usefixtures("_detached_logger")
+def test_setup_file_logging_caps_total_size(tmp_path: Path) -> None:
+    log_path = tmp_path / "extension.log"
+    setup_file_logging(log_path=log_path)
+    for _ in range(5000):
+        nautilus_folder_emblems.logger.error("x" * 200)
+    total = sum(p.stat().st_size for p in tmp_path.glob("extension.log*"))
+    # At most (backupCount + 1) files of maxBytes each, plus a small slack.
+    assert total <= 5 * nautilus_folder_emblems._LOG_MAX_BYTES
+
+
+def test_guard_logs_and_returns_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    @_guard(fallback="safe")
+    def boom() -> str:
+        raise RuntimeError("nope")
+
+    with caplog.at_level(logging.ERROR, logger=nautilus_folder_emblems.__name__):
+        assert boom() == "safe"
+    assert "Unhandled error in boom" in caplog.text
+    assert "nope" in caplog.text
+
+
+def test_guard_passes_through_on_success() -> None:
+    @_guard(fallback=0)
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    assert add(2, 3) == 5

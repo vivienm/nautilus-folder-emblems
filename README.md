@@ -76,6 +76,21 @@ blue
 You can create or edit this file by hand; the emblem updates the next time
 Nautilus reads the folder.
 
+## Troubleshooting
+
+The extension never lets an unexpected error reach Nautilus: it degrades
+gracefully (no emblem, or an empty menu) and records the traceback instead.
+Nautilus does not surface or persist extension errors, so the log lives in a
+file you can inspect:
+
+```sh
+cat ~/.local/state/nautilus-folder-emblems/extension.log
+```
+
+The log rotates automatically and is capped at about 1 MiB, so it is safe to
+leave it in place. Set `NAUTILUS_FOLDER_EMBLEMS_LOG_LEVEL=INFO` (or `DEBUG`) in
+Nautilus' environment for more verbose output.
+
 ## Development
 
 The project is managed with [uv](https://docs.astral.sh/uv/) and
