@@ -183,10 +183,19 @@ def write_folder_color(folder: Path, color: Color | None) -> None:
         tag_path.write_text(f"{color}\n", encoding="utf-8")
 
 
+def user_icon_theme_dir() -> Path:
+    """Return the per-user ``hicolor`` icon theme directory (XDG aware).
+
+    This is the directory holding ``index.theme`` and the one
+    ``gtk-update-icon-cache`` must be pointed at.
+    """
+    data_home = os.getenv("XDG_DATA_HOME") or "~/.local/share"
+    return Path(data_home).expanduser() / "icons" / "hicolor"
+
+
 def user_emblem_dir() -> Path:
     """Return the per-user scalable emblems directory (XDG aware)."""
-    data_home = os.getenv("XDG_DATA_HOME") or "~/.local/share"
-    return Path(data_home).expanduser() / "icons" / "hicolor" / "scalable" / "emblems"
+    return user_icon_theme_dir() / "scalable" / "emblems"
 
 
 def state_log_path() -> Path:
@@ -212,7 +221,7 @@ def install_icons(*, emblem_dir: Path | None = None, update_cache: bool = True) 
         changed = True
         logger.info("Wrote emblem icon %s", icon_path)
     if changed and update_cache:
-        _update_icon_cache(target.parents[2])  # .../icons/hicolor
+        _update_icon_cache(target.parents[1])  # .../scalable/emblems -> theme dir
     return changed
 
 

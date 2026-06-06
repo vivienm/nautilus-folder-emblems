@@ -15,6 +15,8 @@ from nautilus_folder_emblems import (
     render_emblem_svg,
     setup_file_logging,
     state_log_path,
+    user_emblem_dir,
+    user_icon_theme_dir,
     write_folder_color,
 )
 
@@ -113,6 +115,53 @@ def test_install_icons_creates_all_svgs(tmp_path: Path) -> None:
 def test_install_icons_is_idempotent(tmp_path: Path) -> None:
     install_icons(emblem_dir=tmp_path, update_cache=False)
     assert install_icons(emblem_dir=tmp_path, update_cache=False) is False
+
+
+def test_emblem_dir_lives_under_theme_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", "/tmp/data")
+    assert user_icon_theme_dir() == Path("/tmp/data/icons/hicolor")
+    assert user_emblem_dir() == Path("/tmp/data/icons/hicolor/scalable/emblems")
+    # The cache must be refreshed on the theme dir, two levels up from emblems.
+    assert user_emblem_dir().parents[1] == user_icon_theme_dir()
+
+
+def test_install_icons_refreshes_cache_on_theme_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Lay the emblems dir out as it really is, under .../icons/hicolor.
+    theme_dir = tmp_path / "icons" / "hicolor"
+    emblem_dir = theme_dir / "scalable" / "emblems"
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        nautilus_folder_emblems.subprocess,
+        "run",
+        lambda cmd, **kwargs: calls.append(cmd),
+    )
+
+    assert install_icons(emblem_dir=emblem_dir, update_cache=True) is True
+
+    # gtk-update-icon-cache must point at the theme dir (holding index.theme),
+    # not at its parent .../icons. Pinning the whole command also guards the
+    # flags against regressions.
+    assert calls == [["gtk-update-icon-cache", "-f", "-t", str(theme_dir)]]
+
+
+def test_install_icons_skips_cache_when_nothing_changed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emblem_dir = tmp_path / "icons" / "hicolor" / "scalable" / "emblems"
+    install_icons(emblem_dir=emblem_dir, update_cache=False)  # populate first
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        nautilus_folder_emblems.subprocess,
+        "run",
+        lambda cmd, **kwargs: calls.append(cmd),
+    )
+
+    assert install_icons(emblem_dir=emblem_dir, update_cache=True) is False
+    assert calls == []
 
 
 def test_state_log_path_honors_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
