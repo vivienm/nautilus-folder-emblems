@@ -23,8 +23,9 @@ import logging.handlers
 import os
 import subprocess
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Final, Protocol
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("NAUTILUS_FOLDER_EMBLEMS_LOG_LEVEL", "WARNING"))
@@ -34,33 +35,65 @@ logger.setLevel(os.getenv("NAUTILUS_FOLDER_EMBLEMS_LOG_LEVEL", "WARNING"))
 # Pure logic (no GObject dependency, fully unit-testable)
 # --------------------------------------------------------------------------- #
 
-#: Available emblem colors, mapping a stable name to its Adwaita-flavored hex.
-#:
-#: The names are kept identical to the historical Nemo extension so that
-#: existing ``.folder-color-emblem`` files keep working; only the hex values
-#: were refreshed to match the GNOME/Adwaita palette.
-COLORS: Final[dict[str, str]] = {
-    "red": "#e01b24",
-    "orange": "#ff7800",
-    "yellow": "#f6d32d",
-    "green": "#2ec27e",
-    "blue": "#3584e4",
-    "purple": "#9141ac",
-    "gray": "#6f8396",
-}
 
-#: Unicode glyphs used to preview each color in context-menu labels, since
-#: Nautilus 4 no longer renders menu-item icons. There is no gray circle in
-#: Unicode, so ``gray`` falls back to the black one.
-COLOR_GLYPHS: Final[dict[str, str]] = {
-    "red": "🔴",
-    "orange": "🟠",
-    "yellow": "🟡",
-    "green": "🟢",
-    "blue": "🔵",
-    "purple": "🟣",
-    "gray": "⚫",
-}
+class Color(StrEnum):
+    """An emblem color: its tag name, Adwaita hex, and context-menu glyph.
+
+    The names match an unpublished Nemo predecessor of this extension so that
+    existing ``.folder-color-emblem`` files keep working; the hex values were
+    refreshed to the GNOME/Adwaita palette. ``glyph`` previews the color in
+    menu labels, since Nautilus 4 no longer renders menu-item icons — there is
+    no gray circle in Unicode, so ``gray`` uses the black one.
+
+    The enum subclasses :class:`str`, so a member is usable anywhere a color
+    name string is expected (``f"{Color.RED}" == "red"``).
+    """
+
+    hex: str
+    glyph: str
+
+    RED = "red", "#e01b24", "🔴"
+    ORANGE = "orange", "#ff7800", "🟠"
+    YELLOW = "yellow", "#f6d32d", "🟡"
+    GREEN = "green", "#2ec27e", "🟢"
+    BLUE = "blue", "#3584e4", "🔵"
+    PURPLE = "purple", "#9141ac", "🟣"
+    GRAY = "gray", "#6f8396", "⚫"
+
+    def __new__(cls, value: str, hex_color: str, glyph: str) -> Color:
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.hex = hex_color
+        member.glyph = glyph
+        return member
+
+    @property
+    def emblem_name(self) -> str:
+        """Emblem identifier passed to :meth:`Nautilus.FileInfo.add_emblem`.
+
+        >>> Color.RED.emblem_name
+        'color-red'
+        """
+        return f"{EMBLEM_PREFIX}-{self}"
+
+    @property
+    def icon_name(self) -> str:
+        """Theme icon name backing the emblem.
+
+        >>> Color.RED.icon_name
+        'emblem-color-red'
+        """
+        return f"emblem-{self.emblem_name}"
+
+    @property
+    def icon_filename(self) -> str:
+        """File name of the SVG icon installed for this color.
+
+        >>> Color.RED.icon_filename
+        'emblem-color-red.svg'
+        """
+        return f"{self.icon_name}.svg"
+
 
 #: Name of the per-folder file storing the selected color.
 TAG_FILENAME: Final = ".folder-color-emblem"
@@ -71,19 +104,19 @@ TAG_FILENAME: Final = ".folder-color-emblem"
 EMBLEM_PREFIX: Final = "color"
 
 
-def normalize_color(raw: str) -> str | None:
-    """Normalize a stored color token to a known color name.
+def normalize_color(raw: str) -> Color | None:
+    """Normalize a stored color token to a known :class:`Color`.
 
     Leading whitespace and an optional ``NN-`` index prefix (as written by the
     legacy Nemo extension) are stripped. Returns ``None`` when the token is
     empty or does not map to a known color.
 
     >>> normalize_color("red")
-    'red'
+    <Color.RED: 'red'>
     >>> normalize_color("01-red")
-    'red'
+    <Color.RED: 'red'>
     >>> normalize_color("  blue\\n")
-    'blue'
+    <Color.BLUE: 'blue'>
     >>> normalize_color("99-unknown") is None
     True
     >>> normalize_color("") is None
@@ -99,7 +132,10 @@ def normalize_color(raw: str) -> str | None:
     head, _, tail = name.partition("-")
     if head.isdigit() and tail:
         name = tail
-    return name if name in COLORS else None
+    try:
+        return Color(name)
+    except ValueError:
+        return None
 
 
 def render_emblem_svg(hex_color: str) -> str:
@@ -119,34 +155,7 @@ def render_emblem_svg(hex_color: str) -> str:
     )
 
 
-def emblem_name(color: str) -> str:
-    """Return the emblem identifier passed to ``add_emblem`` for ``color``.
-
-    >>> emblem_name("red")
-    'color-red'
-    """
-    return f"{EMBLEM_PREFIX}-{color}"
-
-
-def icon_name(color: str) -> str:
-    """Return the theme icon name for ``color`` (as used by ``MenuItem.icon``).
-
-    >>> icon_name("red")
-    'emblem-color-red'
-    """
-    return f"emblem-{emblem_name(color)}"
-
-
-def icon_filename(color: str) -> str:
-    """Return the SVG icon file name backing the emblem for ``color``.
-
-    >>> icon_filename("red")
-    'emblem-color-red.svg'
-    """
-    return f"{icon_name(color)}.svg"
-
-
-def read_folder_color(folder: Path) -> str | None:
+def read_folder_color(folder: Path) -> Color | None:
     """Read and normalize the color tag stored in ``folder``.
 
     Returns ``None`` when no (valid) tag is present.
@@ -162,7 +171,7 @@ def read_folder_color(folder: Path) -> str | None:
     return color
 
 
-def write_folder_color(folder: Path, color: str | None) -> None:
+def write_folder_color(folder: Path, color: Color | None) -> None:
     """Write (or clear, when ``color`` is ``None``) the color tag of ``folder``.
 
     The bare color name is always written, dropping any legacy index prefix.
@@ -194,9 +203,9 @@ def install_icons(*, emblem_dir: Path | None = None, update_cache: bool = True) 
     target = emblem_dir if emblem_dir is not None else user_emblem_dir()
     target.mkdir(parents=True, exist_ok=True)
     changed = False
-    for color, hex_color in COLORS.items():
-        icon_path = target / icon_filename(color)
-        content = render_emblem_svg(hex_color)
+    for color in Color:
+        icon_path = target / color.icon_filename
+        content = render_emblem_svg(color.hex)
         if icon_path.exists() and icon_path.read_text(encoding="utf-8") == content:
             continue
         icon_path.write_text(content, encoding="utf-8")
@@ -261,14 +270,19 @@ def setup_file_logging(*, log_path: Path | None = None) -> None:
         logger.warning("Could not open log file %s", path, exc_info=True)
 
 
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-_F = TypeVar("_F")
+class _GuardDecorator[F](Protocol):
+    """A decorator that preserves the wrapped signature, widening the return.
+
+    Spelling the result of :func:`_guard` as a generic ``Protocol`` keeps the
+    decorated callable's parameters and return type intact while adding the
+    fallback type ``F`` to the result, which a plain ``Callable`` alias cannot
+    express (``P`` and ``R`` are bound by ``__call__``, not by ``_guard``).
+    """
+
+    def __call__[**P, R](self, method: Callable[P, R]) -> Callable[P, R | F]: ...
 
 
-def _guard(
-    fallback: _F,
-) -> Callable[[Callable[_P, _R]], Callable[_P, _R | _F]]:
+def _guard[F](fallback: F) -> _GuardDecorator[F]:
     """Wrap a provider method so any exception is logged, not propagated.
 
     Nautilus calls these methods directly; an unhandled exception there can
@@ -277,9 +291,9 @@ def _guard(
     ``fallback`` — degrading gracefully (no emblem / no menu).
     """
 
-    def decorator(method: Callable[_P, _R]) -> Callable[_P, _R | _F]:
+    def decorator[**P, R](method: Callable[P, R]) -> Callable[P, R | F]:
         @functools.wraps(method)
-        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R | _F:
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R | F:
             try:
                 return method(*args, **kwargs)
             except Exception:
@@ -344,7 +358,7 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
                 return Nautilus.OperationResult.COMPLETE
             color = read_folder_color(Path(path))
             if color is not None:
-                file_info.add_emblem(emblem_name(color))
+                file_info.add_emblem(color.emblem_name)
             return Nautilus.OperationResult.COMPLETE
 
         # -- MenuProvider --------------------------------------------------- #
@@ -397,13 +411,13 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
             clear.connect("activate", self._on_activate, folders, None)
             submenu.append_item(clear)
 
-            for color in COLORS:
+            for color in Color:
                 # Nautilus 4 (GTK4) dropped icon rendering for extension menu
                 # items (the ``icon`` property is a deprecated no-op), so the
                 # only way to show a color is a glyph in the label itself.
                 item = Nautilus.MenuItem(
                     name=f"FolderColorEmblem::{color}{suffix}",
-                    label=f"{COLOR_GLYPHS[color]}  {color.capitalize()}",
+                    label=f"{color.glyph}  {color.capitalize()}",
                 )
                 item.connect("activate", self._on_activate, folders, color)
                 submenu.append_item(item)
@@ -416,7 +430,7 @@ if _HAS_GI:  # pragma: no cover - requires the Nautilus runtime
             self,
             _menu_item: Nautilus.MenuItem,
             folders: list[Nautilus.FileInfo],
-            color: str | None,
+            color: Color | None,
         ) -> None:
             for file_info in folders:
                 path = file_info.get_location().get_path()
