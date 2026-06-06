@@ -14,7 +14,7 @@ package_name: nautilus-folder-emblems
 project_description: A Nautilus extension to tag folders with colored emblems.
 project_name: Nautilus Folder Emblems
 project_type: library
-python_version: '3.13'
+python_version: '3.14'
 test_runner: pytest
 type_checker: ty
 user_email: v.maisonneuve@gmail.com
